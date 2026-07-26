@@ -3861,8 +3861,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 
 		unsentPromptDetected := false
 		if rawContent, captureErr := i.tmuxSession.CapturePaneFresh(); captureErr == nil {
-			content := tmux.StripANSI(rawContent)
-			unsentPromptDetected = send.HasUnsentPastedPrompt(content) || send.HasUnsentComposerPrompt(content, message)
+			unsentPromptDetected = hasUnsentComposerText(tmux.StripANSI(rawContent), message)
 		}
 		verifiedStatus, statusErr := i.tmuxSession.GetStatus()
 
@@ -3949,11 +3948,19 @@ func (i *Instance) verifyDeliverySettled(message string) error {
 // composer looks clear (delivery is presumed to have gone through, e.g. a
 // fast-turn-completed message).
 func classifyDeliverySettled(rawContent, message string) error {
-	content := tmux.StripANSI(rawContent)
-	if send.HasUnsentPastedPrompt(content) || send.HasUnsentComposerPrompt(content, message) {
+	if hasUnsentComposerText(tmux.StripANSI(rawContent), message) {
 		return fmt.Errorf("failed to verify message delivery: composer still holds unsent text after verify retries exhausted")
 	}
 	return nil
+}
+
+// hasUnsentComposerText reports whether ANSI-stripped pane content shows the
+// sent message still sitting unsubmitted, either as a raw unsent composer
+// prompt or Claude's unsent-pasted-text marker. Shared by
+// sendMessageWhenReady's in-loop check and classifyDeliverySettled's final
+// exhausted-budget check so the two never drift on what "unsent" means.
+func hasUnsentComposerText(content, message string) bool {
+	return send.HasUnsentPastedPrompt(content) || send.HasUnsentComposerPrompt(content, message)
 }
 
 // errorRecheckInterval - how often to recheck sessions that don't exist
