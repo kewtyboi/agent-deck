@@ -3905,6 +3905,54 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		}
 	}
 
+	// Verify budget exhausted without a confirmed "active" transition or a
+	// waiting-after-active settle. Take one last fresh capture and let
+	// verifyDeliverySettled decide between a genuine (fast-turn-completed)
+	// success and an unconfirmed delivery, instead of unconditionally
+	// reporting success either way.
+	//
+	// Before this check the function fell through to a bare `return nil`
+	// here regardless of outcome, so a message that never got submitted
+	// (composer still visibly holding the typed text or an unsent-paste
+	// marker after 50 retries / 15s) was reported to the caller, and to
+	// `agent-deck launch -m`'s exit code, as a clean success. That silent
+	// success is the same defect class fixed for the sibling verify loop in
+	// asheshgoplani/agent-deck#1701 / #1413 (composer left holding unsent
+	// text with no error surfaced).
+	return i.verifyDeliverySettled(message)
+}
+
+// verifyDeliverySettled takes a final fresh pane capture after
+// sendMessageWhenReady's verify-retry budget is exhausted and classifies the
+// outcome: a composer still visibly holding the message (or an unsent-paste
+// marker) is reported as an error rather than silently swallowed, matching
+// the sendMessageWhenReady contract that callers (StartWithMessage /
+// `launch -m`) can trust a nil error to mean the message was actually
+// delivered. A failed final capture is also surfaced as an error rather than
+// fail-opened into success, since a capture failure at this point (verify
+// budget already exhausted with no confirmed "active" transition) is more
+// likely correlated with a stuck pane than a healthy one that merely raced a
+// capture.
+func (i *Instance) verifyDeliverySettled(message string) error {
+	rawContent, err := i.tmuxSession.CapturePaneFresh()
+	if err != nil {
+		return fmt.Errorf("failed to verify message delivery: pane capture failed: %w", err)
+	}
+	return classifyDeliverySettled(rawContent, message)
+}
+
+// classifyDeliverySettled is the pure decision logic behind
+// verifyDeliverySettled, split out so it can be exercised directly in tests
+// without a live tmux pane: given the raw (ANSI-intact) final pane capture
+// and the message that was sent, it returns an error when the composer still
+// visibly holds the message text or an unsent-paste marker, and nil when the
+// composer looks clear (delivery is presumed to have gone through, e.g. a
+// fast-turn-completed message).
+func classifyDeliverySettled(rawContent, message string) error {
+	content := tmux.StripANSI(rawContent)
+	if send.HasUnsentPastedPrompt(content) || send.HasUnsentComposerPrompt(content, message) {
+		return fmt.Errorf("failed to verify message delivery: composer still holds unsent text after verify retries exhausted")
+	}
 	return nil
 }
 
